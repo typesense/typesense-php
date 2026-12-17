@@ -52,6 +52,10 @@ $filterValue = "The 17\" O'Conner && O`Series \n OR a || 1%2 book? (draft), [alp
 $filterBy = 'tags:=' . FilterBy::escapeString($filterValue);
 ```
 
+## Laravel Scout
+
+If you're building with Laravel, [Laravel Scout](https://github.com/laravel/scout) has a Typesense engine that uses this client. Install `typesense/typesense-php` alongside Scout, then follow the [Typesense section of the Scout docs](https://laravel.com/docs/scout#typesense) to configure it.
+
 ## Compatibility
 
 | Typesense Server | typesense-php |
