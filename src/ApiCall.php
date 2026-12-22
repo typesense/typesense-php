@@ -8,9 +8,11 @@ use Http\Client\Exception as HttpClientException;
 use Http\Client\Exception\HttpException;
 use Http\Discovery\Psr17FactoryDiscovery;
 use JsonException;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use Typesense\Exceptions\HTTPStatus0Error;
 use Typesense\Exceptions\ObjectAlreadyExists;
 use Typesense\Exceptions\ObjectNotFound;
@@ -199,7 +201,8 @@ class ApiCall
         $lastException = null;
         while ($numRetries < $this->config->getNumRetries() + 1) {
             $numRetries++;
-            $node = $this->getNode($numRetries);
+            $node     = $this->getNode($numRetries);
+            $response = null;
 
             try {
                 $url   = $node->url() . $endPoint;
@@ -220,8 +223,6 @@ class ApiCall
                     endforeach;
                     $reqOp['query'] = http_build_query($options['query']);
                 }
-
-                $response = null;
 
                 if ($this->client instanceof HttpMethodsClient) {
                     $response = $this->client->send(
@@ -305,7 +306,7 @@ class ApiCall
                 $this->setNodeHealthCheck($node, false);
                 $lastException = $this->getException($statusCode)
                     ->setMessage($exception->getMessage());
-            } catch (HttpClientException $exception) {
+            } catch (HttpClientException | ClientExceptionInterface $exception) {
                 // For network errors, set exception and continue to retry logic
                 $this->setNodeHealthCheck($node, false);
                 $lastException = $exception;
@@ -318,7 +319,12 @@ class ApiCall
                 // For 5xx errors, set exception and continue to retry logic
                 $this->setNodeHealthCheck($node, false);
                 $lastException = $exception;
-            } catch (Exception $exception) {
+            } catch (RuntimeException $exception) {
+                // Only retry a plain RuntimeException if it could come from reading a streamed response.
+                if ($response === null) {
+                    throw $exception;
+                }
+
                 $this->setNodeHealthCheck($node, false);
                 $lastException = $exception;
             }

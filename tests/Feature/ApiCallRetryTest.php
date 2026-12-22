@@ -12,10 +12,12 @@ use Typesense\Exceptions\ServiceUnavailable;
 use Http\Client\Exception\HttpException;
 use Http\Client\Exception\TransferException;
 use JsonException;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\RequestInterface;
+use RuntimeException;
 use Typesense\Exceptions\TypesenseClientError;
 
 class ApiCallRetryTest extends TestCase
@@ -191,18 +193,22 @@ class ApiCallRetryTest extends TestCase
     public function testRetriesOnHttpClientException(): void
     {
         $callCount = 0;
-        $expectedCalls = 3;
 
         $httpClient = $this->createMock(ClientInterface::class);
         $httpClient->method('sendRequest')
-            ->willReturnCallback(function() use (&$callCount, $expectedCalls) {
+            ->willReturnCallback(function () use (&$callCount) {
                 $callCount++;
 
-                if ($callCount < $expectedCalls) {
+                if ($callCount === 1) {
                     throw new TransferException('Connection error');
-                } else {
-                    return $this->createJsonResponseMock('{"success": true}');
                 }
+
+                if ($callCount === 2) {
+                    throw new class extends RuntimeException implements ClientExceptionInterface {
+                    };
+                }
+
+                return $this->createJsonResponseMock('{"success": true}');
             });
 
         $config = new Configuration([
@@ -213,6 +219,7 @@ class ApiCallRetryTest extends TestCase
                 ['host' => 'node3', 'port' => 8108, 'protocol' => 'http']
             ],
             'num_retries' => 2,
+            'retry_interval_seconds' => 0,
             'client' => $httpClient
         ]);
 
@@ -221,7 +228,67 @@ class ApiCallRetryTest extends TestCase
         $result = $apiCall->get('/test', []);
 
         $this->assertEquals(['success' => true], $result);
-        $this->assertEquals($expectedCalls, $callCount);
+        $this->assertSame(3, $callCount);
+    }
+
+    public function testRetriesWhenReadingTheResponseBodyFails(): void
+    {
+        $stream = $this->createMock(StreamInterface::class);
+        $stream->method('__toString')->willThrowException(new RuntimeException('Connection lost'));
+
+        $response = $this->createMock(ResponseInterface::class);
+        $response->method('getStatusCode')->willReturn(200);
+        $response->method('getBody')->willReturn($stream);
+
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->method('sendRequest')
+            ->willReturn($response, $this->createJsonResponseMock('{"success": true}'));
+
+        $config  = new Configuration([
+            'api_key' => 'test-key',
+            'nearest_node' => ['host' => 'nearest', 'port' => 8108, 'protocol' => 'http'],
+            'nodes' => [
+                ['host' => 'node1', 'port' => 8108, 'protocol' => 'http'],
+            ],
+            'num_retries' => 1,
+            'retry_interval_seconds' => 0,
+            'client' => $httpClient,
+        ]);
+        $apiCall = new ApiCall($config);
+
+        $this->assertSame(['success' => true], $apiCall->get('/test', []));
+        $this->assertFalse($config->getNearestNode()->isHealthy());
+        $this->assertTrue($config->getNodes()[0]->isHealthy());
+    }
+
+    public function testApplicationExceptionDoesNotRetryTheWriteOrMarkTheNodeUnhealthy(): void
+    {
+        $failure    = new RuntimeException('Could not write to the log');
+        $httpClient = $this->createMock(ClientInterface::class);
+        $httpClient->expects($this->once())
+            ->method('sendRequest')
+            ->willThrowException($failure);
+
+        $config  = new Configuration([
+            'api_key' => 'test-key',
+            'nodes' => [
+                ['host' => 'node1', 'port' => 8108, 'protocol' => 'http'],
+            ],
+            'num_retries' => 1,
+            'retry_interval_seconds' => 0,
+            'client' => $httpClient,
+        ]);
+        $apiCall = new ApiCall($config);
+
+        $caught = null;
+        try {
+            $apiCall->post('/collections/books/documents', ['title' => 'Test']);
+        } catch (RuntimeException $exception) {
+            $caught = $exception;
+        }
+
+        $this->assertSame($failure, $caught);
+        $this->assertTrue($config->getNodes()[0]->isHealthy());
     }
 
     public function testSkips408TimeoutErrorsAndContinuesRetrying(): void
