@@ -246,6 +246,7 @@ class ApiCallRetryTest extends TestCase
 
         $config  = new Configuration([
             'api_key' => 'test-key',
+            'nearest_node' => ['host' => 'nearest', 'port' => 8108, 'protocol' => 'http'],
             'nodes' => [
                 ['host' => 'node1', 'port' => 8108, 'protocol' => 'http'],
             ],
@@ -256,6 +257,8 @@ class ApiCallRetryTest extends TestCase
         $apiCall = new ApiCall($config);
 
         $this->assertSame(['success' => true], $apiCall->get('/test', []));
+        $this->assertFalse($config->getNearestNode()->isHealthy());
+        $this->assertTrue($config->getNodes()[0]->isHealthy());
     }
 
     public function testApplicationExceptionDoesNotRetryTheWriteOrMarkTheNodeUnhealthy(): void
